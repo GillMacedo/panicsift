@@ -124,12 +124,13 @@ A log with no crashes prints one line:
 
 ## Usage
 
-    panicsift [-fail] [-json] [-text] [-base FILE]... [FILE ...]
+    panicsift [-fail] [-json] [-text] [-since TIME] [-until TIME] [-base FILE]... [FILE ...]
 
 - With no FILE, or with `-`, it reads stdin. Several files are read as one set, and each crash shows which file and pod it came from.
 - **Formats:** plain program output, `kubectl logs` with `--prefix` and `--timestamps`, `docker compose logs`, CRI container log files from a node (`/var/log/pods/...`, with split lines joined), Docker `json-file` logs, `go test` and `go test -json` output, `journalctl -o json`, and JSON lines from structured loggers such as slog when a field holds a Go stack.
 - `-base FILE` compares with a log from before a change. It can be given more than once. Crashes are matched by kind, message and the two top functions from your code, ignoring line numbers.
 - `-fail` exits 1 when crashes are found, or with `-base` when new ones are found. Without it, the exit code is 0 when the input could be read.
+- `-since` and `-until` take RFC 3339 times, such as `2026-12-07T17:00:00Z`, and count only the crashes inside that window, both ends included, for a look around a deploy. Crashes with no timestamp can't be placed, so they are kept, and the summary says which window was used, how many crashes it skipped and how many had no timestamp. With `-base`, the window applies to the logs under test, not the base logs.
 - `-json` prints the full result. `-text` accepts plain output with no timestamps or log levels.
 - Exit code 2 means bad usage or a file it couldn't open. **Exit code 3 means an input can't be trusted**, with or without `-fail`: it's empty, binary, cut off mid-line or mid-stack, holds compiler or vet errors, a `go test` build failure or a `go` command that couldn't load the program, holds an error from `kubectl`, `docker`, `journalctl`, `aws` or `gcloud`, has Go stack lines behind a line prefix it can't read, or doesn't look like a log. It prints what's wrong and no verdict, and with `-base` it compares nothing.
 

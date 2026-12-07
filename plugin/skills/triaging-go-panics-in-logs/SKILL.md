@@ -20,7 +20,7 @@ If the user has a log file or pasted output, save it to a file and use that. Oth
 
     sh "${CLAUDE_PLUGIN_ROOT}/scripts/run.sh" /tmp/now.log
 
-It prints each distinct crash once: how many times it happened, whether it ended the process, the message, the first frame from the program's code (`at`) and its callers (`via`), the pods, the time range, and the log line of the first one (`first at FILE:LINE`). Add `-json` for structured output.
+It prints each distinct crash once: how many times it happened, whether it ended the process, the message, the first frame from the program's code (`at`) and its callers (`via`), the pods, the time range, and the log line of the first one (`first at FILE:LINE`). Add `-json` for structured output. To look only at the time around a deploy, add `-since` and `-until` with RFC 3339 times.
 
 To check a deploy, export logs from before and after it and compare. Crashes are matched by kind, message and the two top code frames, so line shifts don't make an old crash look new:
 

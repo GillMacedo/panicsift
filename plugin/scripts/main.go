@@ -41,10 +41,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		asJSON  = fs.Bool("json", false, "print JSON")
 		plain   = fs.Bool("text", false, "accept input that doesn't look like log output")
 		showVer = fs.Bool("version", false, "print the version")
+		since   = fs.String("since", "", "skip crashes before this RFC 3339 time")
+		until   = fs.String("until", "", "skip crashes after this RFC 3339 time")
 	)
 	fs.Var(&base, "base", "a log from before the change, to compare with (repeatable)")
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, "usage: panicsift [-fail] [-json] [-text] [-base FILE]... [FILE ...]\n\n"+
+		fmt.Fprintf(stderr, "usage: panicsift [-fail] [-json] [-text] [-since TIME] [-until TIME] [-base FILE]... [FILE ...]\n\n"+
 			"Reads Go program logs (plain, kubectl --prefix/--timestamps, docker compose,\n"+
 			"CRI, Docker JSON, go test -json, journalctl -o json) and groups panics,\n"+
 			"fatal errors and exits.\n"+
@@ -58,6 +60,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if *showVer {
 		fmt.Fprintln(stdout, "panicsift", version)
 		return exitOK
+	}
+	win, err := parseWindow(*since, *until)
+	if err != nil {
+		fmt.Fprintln(stderr, "panicsift:", err)
+		return exitUsage
 	}
 	files := fs.Args()
 	if len(files) == 0 {
@@ -109,7 +116,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 	}
 
-	r := buildReport(heads, bases)
+	r := buildReport(heads, bases, win)
 	if *asJSON {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
@@ -139,10 +146,81 @@ func checkLogLike(in *Input) {
 	}
 }
 
+// Window limits the crashes counted to a time range. Crashes with no
+// timestamp can't be placed, so they are kept and counted as untimed.
+type Window struct {
+	Since   time.Time `json:"-"`
+	Until   time.Time `json:"-"`
+	From    string    `json:"since,omitempty"`
+	To      string    `json:"until,omitempty"`
+	Skipped int       `json:"skipped"`
+	Untimed int       `json:"untimed"`
+}
+
+func parseWindow(since, until string) (*Window, error) {
+	if since == "" && until == "" {
+		return nil, nil
+	}
+	w := &Window{}
+	for _, f := range []struct {
+		name, value string
+		t           *time.Time
+	}{{"-since", since, &w.Since}, {"-until", until, &w.Until}} {
+		if f.value == "" {
+			continue
+		}
+		t, err := time.Parse(time.RFC3339, f.value)
+		if err != nil {
+			return nil, fmt.Errorf("%s %q is not an RFC 3339 time such as 2026-12-07T17:00:00Z", f.name, f.value)
+		}
+		*f.t = t
+	}
+	if !w.Since.IsZero() && !w.Until.IsZero() && w.Until.Before(w.Since) {
+		return nil, fmt.Errorf("-until %s is before -since %s", until, since)
+	}
+	w.From, w.To = rfc(w.Since), rfc(w.Until)
+	return w, nil
+}
+
+// apply drops the crashes outside the window from the inputs. Both ends are
+// included.
+func (w *Window) apply(ins []*Input) {
+	for _, in := range ins {
+		kept := in.Crashes[:0]
+		for _, c := range in.Crashes {
+			switch {
+			case c.When.IsZero():
+				w.Untimed++
+			case !w.Since.IsZero() && c.When.Before(w.Since), !w.Until.IsZero() && c.When.After(w.Until):
+				w.Skipped++
+				continue
+			}
+			kept = append(kept, c)
+		}
+		in.Crashes = kept
+	}
+}
+
+func (w *Window) String() string {
+	from, to := "the start", "the end"
+	if !w.Since.IsZero() {
+		from = fmtTime(w.Since)
+	}
+	if !w.Until.IsZero() {
+		to = fmtTime(w.Until)
+	}
+	s := fmt.Sprintf("Window: %s to %s (UTC); %s outside it skipped", from, to, plural(w.Skipped, "crash"))
+	if w.Untimed > 0 {
+		s += fmt.Sprintf(", %s with no timestamp kept", plural(w.Untimed, "crash"))
+	}
+	return s + "."
+}
+
 // Report is the whole result, also printed as JSON.
 type Report struct {
 	Version  string        `json:"version"`
 	Trusted  bool          `json:"trusted"`
+	Window   *Window       `json:"window,omitempty"`
 	Inputs   []InputReport `json:"inputs"`
 	Base     []InputReport `json:"base,omitempty"`
 	Crashes  int           `json:"crashes"`
@@ -176,8 +254,13 @@ func inputReports(ins []*Input) ([]InputReport, bool) {
 	return out, ok
 }
 
-func buildReport(heads, bases []*Input) *Report {
-	r := &Report{Version: version}
+func buildReport(heads, bases []*Input, win *Window) *Report {
+	r := &Report{Version: version, Window: win}
+	if win != nil {
+		// Only the logs under test: a base log is from before the change,
+		// so a window around the change would drop it.
+		win.apply(heads)
+	}
 	var okHead, okBase bool
 	r.Inputs, okHead = inputReports(heads)
 	okBase = true
@@ -223,6 +306,9 @@ var kindText = map[string]string{
 func printReport(w io.Writer, r *Report) {
 	if !r.Trusted {
 		fmt.Fprintln(w, "panicsift can't give a result: an input can't be trusted.")
+		if r.Window != nil {
+			fmt.Fprintln(w, "  "+r.Window.String())
+		}
 		for _, set := range [][]InputReport{r.Base, r.Inputs} {
 			for _, in := range set {
 				for _, p := range in.Problems {
@@ -240,6 +326,9 @@ func printReport(w io.Writer, r *Report) {
 		return
 	}
 	fmt.Fprintln(w, summaryLine(r))
+	if r.Window != nil {
+		fmt.Fprintln(w, r.Window)
+	}
 	if len(r.Groups) == 0 && len(r.NotSeen) == 0 {
 		return
 	}
@@ -305,7 +394,11 @@ func summaryLine(r *Report) string {
 		read += fmt.Sprintf(", %s to %s", fmtTime(first), fmtTime(last))
 	}
 	if len(r.Groups) == 0 {
-		s := "No Go panics, fatal errors or crash exits found. " + upper(read) + "."
+		found := "found"
+		if r.Window != nil {
+			found = "found in the time window"
+		}
+		s := "No Go panics, fatal errors or crash exits " + found + ". " + upper(read) + "."
 		if r.compared && len(r.NotSeen) > 0 {
 			s += fmt.Sprintf(" %d from the base log not seen.", len(r.NotSeen))
 		}

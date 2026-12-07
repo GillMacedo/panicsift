@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const logs = "../../examples/logs"
@@ -514,5 +515,77 @@ func TestFailedRunsNeverClean(t *testing.T) {
 	r, _ := report(t, "ok  \tex.com/m/a\t0.01s\n--- FAIL: TestB (0.00s)\nFAIL\nFAIL\tex.com/m/b\t0.01s\nFAIL\n")
 	if len(r.Groups) != 1 || r.Groups[0].Message != "--- FAIL: TestB" {
 		t.Errorf("%+v", r.Groups)
+	}
+}
+
+// -since and -until keep only the crashes inside the window, both ends
+// included, and keep crashes with no timestamp.
+func TestTimeWindow(t *testing.T) {
+	all, _ := report(t, "", logPath("orders-v1.log"))
+	r, code := report(t, "", "-since", "2026-12-07T17:03:26Z", logPath("orders-v1.log"))
+	if code != exitOK || r.Window == nil || r.Window.From != "2026-12-07T17:03:26Z" || r.Window.To != "" {
+		t.Fatalf("code %d window %+v", code, r.Window)
+	}
+	if r.Crashes+r.Window.Skipped != all.Crashes || r.Window.Skipped == 0 || r.Crashes == 0 {
+		t.Fatalf("kept %d skipped %d of %d", r.Crashes, r.Window.Skipped, all.Crashes)
+	}
+	since, _ := time.Parse(time.RFC3339, "2026-12-07T17:03:26Z")
+	for _, g := range r.Groups {
+		if first, _ := time.Parse(time.RFC3339Nano, g.FirstSeen); first.Before(since) {
+			t.Errorf("group starts before the window: %s %s", g.FirstSeen, g.Message)
+		}
+	}
+
+	r, _ = report(t, "", "-until", "2026-12-07T17:00:00Z", logPath("orders-v1.log"))
+	if r.Crashes != 0 || r.Window.Skipped != all.Crashes {
+		t.Fatalf("window before the log: kept %d skipped %d", r.Crashes, r.Window.Skipped)
+	}
+	out, code := runTool(t, "", "-until", "2026-12-07T17:00:00Z", logPath("orders-v1.log"))
+	if code != exitOK || !strings.Contains(out, "found in the time window") || !strings.Contains(out, "44 crashes outside it skipped") {
+		t.Errorf("code %d:\n%s", code, out)
+	}
+
+	// A window wide enough for the whole log keeps everything, ends included.
+	r, _ = report(t, "", "-since", "2026-12-07T17:03:25Z", "-until", "2026-12-07T17:03:27Z", logPath("orders-v1.log"))
+	if r.Crashes != all.Crashes || r.Window.Skipped != 0 {
+		t.Fatalf("wide window: kept %d of %d", r.Crashes, all.Crashes)
+	}
+	if g := findGroup(all, kindPanic, "index out of range"); g != nil {
+		r, _ = report(t, "", "-since", g.FirstSeen, "-until", g.FirstSeen, logPath("orders-v1.log"))
+		if findGroup(r, kindPanic, "index out of range") == nil {
+			t.Errorf("a crash at exactly -since and -until should be kept: %s", g.FirstSeen)
+		}
+	}
+
+	// The base log is from before the change, so the window leaves it alone.
+	r, _ = report(t, "", "-since", "2026-12-07T17:03:27Z", "-base", logPath("orders-v1.log"), logPath("orders-v2.log"))
+	if len(r.NotSeen) == 0 && r.New == 0 && len(r.Groups) == 0 {
+		t.Errorf("base log should still be compared: %+v", r)
+	}
+}
+
+func TestTimeWindowKeepsUntimedCrashes(t *testing.T) {
+	r, code := report(t, readLog(t, "kinds/nil.log"), "-text", "-since", "2030-01-01T00:00:00Z")
+	if code != exitOK || r.Crashes == 0 || r.Window.Untimed != r.Crashes || r.Window.Skipped != 0 {
+		t.Fatalf("code %d crashes %d window %+v", code, r.Crashes, r.Window)
+	}
+	out, _ := runTool(t, readLog(t, "kinds/nil.log"), "-text", "-since", "2030-01-01T00:00:00Z")
+	if !strings.Contains(out, "with no timestamp kept") {
+		t.Errorf("summary should say untimed crashes were kept:\n%s", out)
+	}
+}
+
+func TestTimeWindowUsage(t *testing.T) {
+	for _, args := range [][]string{
+		{"-since", "yesterday"},
+		{"-until", "2026-12-07 17:00"},
+		{"-since", "2026-12-07T18:00:00Z", "-until", "2026-12-07T17:00:00Z"},
+	} {
+		if out, code := runTool(t, "", append(args, logPath("healthy.log"))...); code != exitUsage {
+			t.Errorf("%v: code %d: %s", args, code, out)
+		}
+	}
+	if r, _ := report(t, "", logPath("healthy.log")); r.Window != nil {
+		t.Errorf("no window flags, but window %+v", r.Window)
 	}
 }
