@@ -124,13 +124,13 @@ A log with no crashes prints one line:
 
 ## Usage
 
-    panicsift [-fail] [-json] [-text] [-base FILE]... [FILE ...]
+    panicsift [-fail] [-json | -md] [-text] [-base FILE]... [FILE ...]
 
 - With no FILE, or with `-`, it reads stdin. Several files are read as one set, and each crash shows which file and pod it came from.
 - **Formats:** plain program output, `kubectl logs` with `--prefix` and `--timestamps`, `docker compose logs`, CRI container log files from a node (`/var/log/pods/...`, with split lines joined), Docker `json-file` logs, `go test` and `go test -json` output, `journalctl -o json`, and JSON lines from structured loggers such as slog when a field holds a Go stack.
 - `-base FILE` compares with a log from before a change. It can be given more than once. Crashes are matched by kind, message and the two top functions from your code, ignoring line numbers.
 - `-fail` exits 1 when crashes are found, or with `-base` when new ones are found. Without it, the exit code is 0 when the input could be read.
-- `-json` prints the full result. `-text` accepts plain output with no timestamps or log levels.
+- `-json` prints the full result. `-md` prints a Markdown table with one row per group (count, kind, message, location, pods, time range) for incident notes and pull request comments, with the same exit codes and the same warning when an input can't be trusted. `-text` accepts plain output with no timestamps or log levels.
 - Exit code 2 means bad usage or a file it couldn't open. **Exit code 3 means an input can't be trusted**, with or without `-fail`: it's empty, binary, cut off mid-line or mid-stack, holds compiler or vet errors, a `go test` build failure or a `go` command that couldn't load the program, holds an error from `kubectl`, `docker`, `journalctl`, `aws` or `gcloud`, has Go stack lines behind a line prefix it can't read, or doesn't look like a log. It prints what's wrong and no verdict, and with `-base` it compares nothing.
 
 ## What it finds

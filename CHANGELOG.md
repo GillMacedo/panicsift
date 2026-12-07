@@ -3,6 +3,8 @@
 All notable changes are documented here, in [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format. This project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
+### Added
+- `-md` prints a Markdown table, one row per crash group, for incident notes and pull request comments
 
 ## [0.1.0] - 2026-12-07
 ### Added

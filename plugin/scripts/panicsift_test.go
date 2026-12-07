@@ -516,3 +516,80 @@ func TestFailedRunsNeverClean(t *testing.T) {
 		t.Errorf("%+v", r.Groups)
 	}
 }
+
+// -md prints one table row per group and gives the same verdict and exit
+// codes as the text output.
+func TestMarkdownOutput(t *testing.T) {
+	r, _ := report(t, "", logPath("orders-v1.log"))
+	md, code := runTool(t, "", "-md", logPath("orders-v1.log"))
+	if code != exitOK {
+		t.Fatalf("code %d: %s", code, md)
+	}
+	var rows []string
+	for _, line := range strings.Split(md, "\n") {
+		if strings.HasPrefix(line, "| ") && !strings.HasPrefix(line, "| Count") {
+			rows = append(rows, line)
+		}
+	}
+	if len(rows) != len(r.Groups) {
+		t.Fatalf("got %d rows for %d groups:\n%s", len(rows), len(r.Groups), md)
+	}
+	for _, want := range []string{
+		"44 crashes in 3 groups",
+		"| Count | Kind | Message | Location | Pods | Time range |",
+		"| 42 | recovered by net/http | runtime error: invalid memory address or nil pointer dereference | `main.(*server).total (",
+		"| panic (exited) |",
+		"pod/orders-7d4b9c-",
+	} {
+		if !strings.Contains(md, want) {
+			t.Errorf("missing %q in:\n%s", want, md)
+		}
+	}
+	if _, code := runTool(t, "", "-md", "-fail", logPath("orders-v1.log")); code != exitFound {
+		t.Errorf("-md -fail with crashes: code %d, want %d", code, exitFound)
+	}
+
+	md, code = runTool(t, "", "-md", logPath("healthy.log"))
+	if code != exitOK || strings.Contains(md, "| Count") || !strings.HasPrefix(md, "No Go panics") {
+		t.Errorf("healthy log: code %d:\n%s", code, md)
+	}
+
+	md, code = runTool(t, "", "-md", "-fail", "-base", logPath("orders-v1.log"), logPath("orders-v2.log"))
+	if code != exitFound {
+		t.Errorf("-base with new crashes: code %d", code)
+	}
+	for _, want := range []string{"| Status | Count |", "| new | 42 |", "| still there | 1 (base 1) |", "| not seen | 0 (base 42) |", "doesn't prove a fix"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("compare: missing %q in:\n%s", want, md)
+		}
+	}
+}
+
+func TestMarkdownUntrustedAndUsage(t *testing.T) {
+	cut := "panic: boom\n\ngoroutine 1 [running]:\nmain.main()\n"
+	md, code := runTool(t, cut, "-md", "-text")
+	if code != exitUntrusted {
+		t.Fatalf("cut-off input: code %d:\n%s", code, md)
+	}
+	if !strings.HasPrefix(md, "**panicsift can't give a result") || !strings.Contains(md, "may be incomplete") {
+		t.Errorf("cut-off input should say it can't be trusted:\n%s", md)
+	}
+	md, code = runTool(t, "", "-md", os.DevNull)
+	if code != exitUntrusted || !strings.Contains(md, "No crash could be read") {
+		t.Errorf("empty input: code %d:\n%s", code, md)
+	}
+	if out, code := runTool(t, "", "-md", "-json", logPath("healthy.log")); code != exitUsage {
+		t.Errorf("-md with -json: code %d: %s", code, out)
+	}
+}
+
+// A message can't break the table or start Markdown formatting.
+func TestMarkdownEscapesCells(t *testing.T) {
+	g := &Group{Kind: kindPanic, Count: 1, Message: "a|b `c` *d* <e>\nf", At: &Frame{Func: "main.f|g`"}}
+	var b bytes.Buffer
+	mdTable(&b, []*Group{g}, nil, false)
+	row := strings.Split(strings.TrimSpace(b.String()), "\n")[2]
+	if got, want := row, "| 1 | panic | a\\|b \\`c\\` \\*d\\* &lt;e&gt; f | `main.f\\|g'` |  |  |"; got != want {
+		t.Errorf("row:\n got %s\nwant %s", got, want)
+	}
+}

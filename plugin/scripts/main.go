@@ -39,12 +39,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		base    multiFlag
 		fail    = fs.Bool("fail", false, "exit 1 when crashes are found, or new ones with -base")
 		asJSON  = fs.Bool("json", false, "print JSON")
+		asMD    = fs.Bool("md", false, "print a Markdown table, for incident notes and pull request comments")
 		plain   = fs.Bool("text", false, "accept input that doesn't look like log output")
 		showVer = fs.Bool("version", false, "print the version")
 	)
 	fs.Var(&base, "base", "a log from before the change, to compare with (repeatable)")
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, "usage: panicsift [-fail] [-json] [-text] [-base FILE]... [FILE ...]\n\n"+
+		fmt.Fprintf(stderr, "usage: panicsift [-fail] [-json | -md] [-text] [-base FILE]... [FILE ...]\n\n"+
 			"Reads Go program logs (plain, kubectl --prefix/--timestamps, docker compose,\n"+
 			"CRI, Docker JSON, go test -json, journalctl -o json) and groups panics,\n"+
 			"fatal errors and exits.\n"+
@@ -53,6 +54,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
+		return exitUsage
+	}
+	if *asJSON && *asMD {
+		fmt.Fprintln(stderr, "panicsift: -json and -md can't be used together")
 		return exitUsage
 	}
 	if *showVer {
@@ -114,6 +119,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		enc := json.NewEncoder(stdout)
 		enc.SetIndent("", "  ")
 		enc.Encode(r)
+	} else if *asMD {
+		printMarkdown(stdout, r)
 	} else {
 		printReport(stdout, r)
 	}
@@ -272,6 +279,102 @@ func printReport(w io.Writer, r *Report) {
 		return
 	}
 	printGroups(w, r.Groups, r)
+}
+
+// printMarkdown prints the report as a Markdown table, one row per group,
+// for incident notes and pull request comments. It says the same things as
+// printReport, including when an input can't be trusted.
+func printMarkdown(w io.Writer, r *Report) {
+	if !r.Trusted {
+		fmt.Fprintln(w, "**panicsift can't give a result: an input can't be trusted.**")
+		fmt.Fprintln(w)
+		for _, set := range [][]InputReport{r.Base, r.Inputs} {
+			for _, in := range set {
+				for _, p := range in.Problems {
+					fmt.Fprintf(w, "- `%s`: %s\n", mdCode(in.Name), mdCell(p))
+				}
+			}
+		}
+		fmt.Fprintln(w)
+		if len(r.Groups) == 0 {
+			fmt.Fprintln(w, "No crash could be read, but that doesn't mean there wasn't one. Fix the input and run again.")
+			return
+		}
+		fmt.Fprintln(w, "What could be read, which may be incomplete:")
+		fmt.Fprintln(w)
+		mdTable(w, r.Groups, nil, false)
+		return
+	}
+	fmt.Fprintln(w, mdCell(summaryLine(r)))
+	if len(r.Groups) == 0 && len(r.NotSeen) == 0 {
+		return
+	}
+	fmt.Fprintln(w)
+	mdTable(w, r.Groups, r.NotSeen, r.compared)
+	if len(r.NotSeen) > 0 {
+		fmt.Fprintln(w)
+		fmt.Fprintln(w, "Not seen doesn't prove a fix if these logs cover less time or traffic than the base log.")
+	}
+}
+
+func mdTable(w io.Writer, groups, notSeen []*Group, compared bool) {
+	head := "| Count | Kind | Message | Location | Pods | Time range |"
+	rule := "|---:|---|---|---|---|---|"
+	if compared {
+		head = "| Status " + head
+		rule = "|---" + rule
+	}
+	fmt.Fprintln(w, head)
+	fmt.Fprintln(w, rule)
+	row := func(status string, g *Group, count string) {
+		kind := g.Kind
+		if g.EndsProcess {
+			kind += " (exited)"
+		}
+		loc := ""
+		if g.At != nil {
+			loc = "`" + mdCode(g.At.Func+fileSuffix(*g.At)) + "`"
+		}
+		pods := ""
+		if len(g.Sources) > 0 {
+			pods = mdCell(sourcesText(g.Sources))
+		}
+		when := ""
+		if !g.First.IsZero() {
+			when = fmtTime(g.First)
+			if !g.First.Equal(g.Last) {
+				when += " to " + fmtTime(g.Last)
+			}
+		}
+		cells := []string{count, kind, mdCell(clip(g.Message, 200)), loc, pods, when}
+		if compared {
+			cells = append([]string{status}, cells...)
+		}
+		fmt.Fprintf(w, "| %s |\n", strings.Join(cells, " | "))
+	}
+	for _, g := range groups {
+		count := itoa(g.Count)
+		if g.Status == "still there" {
+			count += fmt.Sprintf(" (base %d)", g.BaseCount)
+		}
+		row(g.Status, g, count)
+	}
+	for _, g := range notSeen {
+		row("not seen", g, "0 (base "+itoa(g.Count)+")")
+	}
+}
+
+// mdCell makes text safe inside a Markdown table cell.
+func mdCell(s string) string {
+	s = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(s)
+	s = strings.NewReplacer("\\", "\\\\", "|", "\\|", "`", "\\`", "*", "\\*", "_", "\\_", "<", "&lt;", ">", "&gt;").Replace(s)
+	return strings.TrimSpace(s)
+}
+
+// mdCode makes text safe inside a code span in a table cell.
+func mdCode(s string) string {
+	s = strings.NewReplacer("\r\n", " ", "\n", " ", "\r", " ").Replace(s)
+	return strings.NewReplacer("|", "\\|", "`", "'").Replace(s)
 }
 
 func atSuffix(g *Group) string {
